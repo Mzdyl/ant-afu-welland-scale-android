@@ -31,7 +31,25 @@ class ScaleProtocol27Test {
             impedances = event.impedances,
         )
         assertNotNull(composition)
-        assertEquals(11.8, composition!!.bodyFatPercent, 0.1)
+        // Updated for the AFU official BIA formula (previously Segal produced 11.8).
+        assertEquals("afu_official_bia", composition!!.model)
+        assertEquals(15.0, composition.bodyFatPercent, 0.15)
+    }
+
+    @Test
+    fun estimatesCompositionAgainstRealDeviceReading() {
+        // Real-weigh-in regression: AFU-WL-TZ-A1, 71.3kg / 168cm / 29y / male / 444 Ohm.
+        // Official AFU app reported 21.8%; the formula must reproduce ~22.4%.
+        val composition = BodyCompositionEstimator.estimate(
+            weightKg = 71.3,
+            heightCm = 168,
+            age = 29,
+            sex = "male",
+            impedances = listOf(444.0, 390.0),
+        )
+        assertNotNull(composition)
+        assertEquals("afu_official_bia", composition!!.model)
+        assertEquals(22.4, composition.bodyFatPercent, 0.15)
     }
 
     private fun hex(value: String): ByteArray {

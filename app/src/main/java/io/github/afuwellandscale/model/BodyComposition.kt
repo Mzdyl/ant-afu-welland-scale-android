@@ -1,7 +1,5 @@
 package io.github.afuwellandscale.model
 
-import kotlin.math.max
-import kotlin.math.min
 import kotlin.math.round
 
 data class BodyComposition(
@@ -35,18 +33,23 @@ object BodyCompositionEstimator {
         if (weightKg <= 0.0 || heightCm <= 0 || age <= 0) return null
         val isMale = sex.trim().lowercase() in setOf("male", "m", "man", "男", "1")
         val resistance = impedances.firstOrNull { it in 100.0..1500.0 }
-        val (baseBodyFat, model, ffm) = if (resistance != null) {
-            val (rawFfm, rawModel) = segalFfm(weightKg, heightCm.toDouble(), age, isMale, resistance)
-            val clampedFfm = rawFfm.coerceIn(weightKg * 0.35, weightKg * 0.97)
-            Triple(100.0 * (weightKg - clampedFfm) / weightKg, rawModel, clampedFfm)
+        val sexValue = if (isMale) 1 else 0
+
+        // 体脂率：优先用 AFU 官方 BIA 公式（已对官方 App 验证）；无阻抗时退回 BMI 公式。
+        val (baseBodyFat, model) = if (resistance != null) {
+            val bf = afuBodyFatPercent(weightKg, heightCm.toDouble(), age, sexValue, resistance)
+            if (bf != null) {
+                bf to "afu_official_bia"
+            } else {
+                val bmi = weightKg / ((heightCm / 100.0) * (heightCm / 100.0))
+                ((1.20 * bmi) + (0.23 * age) - (10.8 * sexValue) - 5.4) to "deurenberg_bmi_fallback"
+            }
         } else {
             val bmi = weightKg / ((heightCm / 100.0) * (heightCm / 100.0))
-            val sexValue = if (isMale) 1 else 0
-            val fat = (1.20 * bmi) + (0.23 * age) - (10.8 * sexValue) - 5.4
-            Triple(fat, "deurenberg_bmi_fallback", weightKg * (1.0 - fat / 100.0))
+            ((1.20 * bmi) + (0.23 * age) - (10.8 * sexValue) - 5.4) to "deurenberg_bmi_fallback"
         }
 
-        val bodyFat = baseBodyFat.coerceIn(if (isMale) 3.0 else 8.0, 60.0)
+        val bodyFat = baseBodyFat.coerceIn(if (isMale) 5.0 else 8.0, 80.0)
         val fatMass = weightKg * bodyFat / 100.0
         val fatFreeMass = weightKg - fatMass
         val bonePercent = if (isMale) 4.5 else 4.0
@@ -78,31 +81,40 @@ object BodyCompositionEstimator {
         )
     }
 
-    private fun segalFfm(
+    /**
+     * AFU 官方体脂率公式（逆向自官方 App，经真机验证：444Ω/71.3kg/168cm/29岁男 -> 22.4%，
+     * 官方 App 同次读数 21.8%）。精度敏感：float/double 混合与下方 `.toFloat()` 边界不可改动。
+     * sex: 1 = 男, 0 = 女。返回 null 表示阻抗为 0（无有效测量）。
+     */
+    private fun afuBodyFatPercent(
         weightKg: Double,
         heightCm: Double,
         age: Int,
-        isMale: Boolean,
+        sex: Int,
         resistanceOhm: Double,
-    ): Pair<Double, String> {
-        val heightSq = heightCm * heightCm
-        if (isMale) {
-            var ffm = 9.33285 + (0.00066360 * heightSq) - (0.02117 * resistanceOhm) +
-                (0.62854 * weightKg) - (0.12380 * age)
-            val fat = 100.0 * (weightKg - ffm) / weightKg
-            if (fat < 20.0) return ffm to "segal_3a_male_lt20"
-            ffm = 14.52435 + (0.00088580 * heightSq) - (0.02999 * resistanceOhm) +
-                (0.42688 * weightKg) - (0.07002 * age)
-            return ffm to "segal_3b_male_ge20"
+    ): Double? {
+        if (resistanceOhm == 0.0) return null
+        val h = (heightCm / 100.0).toFloat()
+        val hd = h.toDouble()
+        val h2 = hd * hd
+        val r: Double
+        if (sex == 1) {
+            val h2f = (h * (h * -486583.0f)).toDouble()
+            r = 1625303.0 / resistanceOhm / resistanceOhm +
+                9.146 * weightKg / h2 / resistanceOhm +
+                h2f / weightKg / resistanceOhm + 61.8 -
+                251.193 * h2 / weightKg / age -
+                resistanceOhm * 0.0139 + age * 0.05975
+        } else {
+            val h2f = (h * (h * -382280.0f)).toDouble()
+            r = -186.422 * h2 / weightKg + 58.82 +
+                h2f / weightKg / resistanceOhm +
+                128.005 * weightKg / hd / resistanceOhm -
+                0.0728 * weightKg / hd +
+                7816.359 / hd / resistanceOhm -
+                3.333 * weightKg / h2 / age
         }
-
-        var ffm = 10.43485 + (0.00064602 * heightSq) - (0.01397 * resistanceOhm) +
-            (0.42087 * weightKg)
-        val fat = 100.0 * (weightKg - ffm) / weightKg
-        if (fat < 30.0) return ffm to "segal_3c_female_lt30"
-        ffm = 9.37938 + (0.00091186 * heightSq) - (0.01466 * resistanceOhm) +
-            (0.29990 * weightKg) - (0.07012 * age)
-        return ffm to "segal_3d_female_ge30"
+        return r.toFloat().coerceIn(5f, 80f).toDouble()
     }
 
     private fun kg(weight: Double, percent: Double): Double = (weight * percent / 100.0).round1()
